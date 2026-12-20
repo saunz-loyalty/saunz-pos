@@ -1,0 +1,12 @@
+{
+  "name": "saunz-pos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SAUNz Snack Shack computer POS prototype: ordering, editable menu, pricing, and loyalty workflow.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node scripts/smoke-browser.mjs",
+    "serve": "node server.mjs"
+  }
+}

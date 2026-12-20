@@ -1,0 +1,19 @@
+{
+  "name": "SAUNz Snack Shack POS",
+  "short_name": "SAUNz POS",
+  "description": "Counter POS for SAUNz Snack Shack with editable menu and loyalty workflow.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFF8E8",
+  "theme_color": "#D4252C",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
