@@ -1173,7 +1173,6 @@ async function loadStaffList() {
 function renderStaffView() {
   const list = staffState.list || [];
   const meId = cloudUser?.id;
-  const autoBanner = '<div class="banner green" style="margin-bottom:12px"><strong>Staff accounts are ready.</strong> New accounts are confirmed automatically by the POS—no email confirmation link is needed. They can sign in immediately with the password you set.</div>';
   const error = staffState.error ? `<div class="error-box" role="alert">${esc(staffState.error)}</div>` : '';
   const roleOptions = (selected, disabled) => ['cashier', 'manager', 'admin'].map(r =>
     `<option value="${r}" ${r === selected ? 'selected' : ''}>${r === 'admin' ? 'Admin — full control' : ROLE_LABELS[r]}</option>`).join('');
@@ -1198,7 +1197,6 @@ function renderStaffView() {
   return `<div class="view-head">
     <div><p class="eyebrow">Admin only · live staff login</p><h2>Staff accounts</h2><p>Create Manager and Cashier accounts, give the client an Admin account, or deactivate staff who left.</p></div>
   </div>
-  ${autoBanner}
   ${error}
   <section class="panel" style="margin-bottom:14px">
     <div class="section-title"><h4>Add a staff account</h4><span class="small-note">Supabase Auth email + password login</span></div>
@@ -2050,11 +2048,8 @@ async function onFormSubmit(event) {
       if (password.length < 8) throw new Error('Use a temporary password of at least 8 characters.');
       if (password !== password2) throw new Error('The two passwords do not match.');
       try {
-        const created = await cloud.signUpStaff(email, password, displayName);
-        const newUser = created?.user || created;
-        if (!newUser?.id) throw new Error('Supabase did not return the new user id. Check Authentication → Users, then reload this list.');
-        if (!created?.access_token) await cloud.rpc('pos_admin_confirm_staff', { p_user_id: newUser.id });
-        await cloud.rpc('pos_admin_set_staff', { p_user_id: newUser.id, p_role: staffRole, p_active: true, p_display_name: displayName });
+        const created = await cloud.rpc('pos_admin_create_staff', { p_email: email, p_password: password, p_display_name: displayName, p_role: staffRole });
+        if (!created?.ok) throw new Error(created?.error || 'Could not create the staff account.');
         await loadStaffList();
         showToast(`Staff account created and activated: ${displayName} · ${ROLE_LABELS[staffRole]}. They can sign in now.`);
       } catch (err) { await handleCloudFailure(err); }
