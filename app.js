@@ -8,6 +8,7 @@ import {
   cleanLastName, formatCardNumber
 } from './src/loyalty.js';
 import { generateCardBatch, batchSummaries } from './src/card-batches.js';
+import { addDaysDateKey, buildReport } from './src/reports.js';
 import { CloudClient, configDocFromState, stateFromBootstrap } from './src/cloud.js';
 
 const STORAGE_KEY = 'saunz-pos-state-v1';
@@ -41,6 +42,7 @@ let cloudReservedRef = null;
 let cloudConfigTimer = null;
 let batchPrint = { label: '', partSize: 25, busy: false, message: '', error: false };
 let cardFrontImagePromise = null;
+let reportState = { loaded: false, loading: false, error: '', from: '', to: '', orders: [], loyaltyTransactions: [], replacements: [] };
 
 const CARD_FRONT_URL = 'https://raw.githubusercontent.com/saunz-loyalty/loyalty-app/main/card-front.png';
 
@@ -311,7 +313,7 @@ function chooseFlavor(itemId, flavorName) {
 function allowedViews() {
   const v = ['sale'];
   if (role === 'admin' || role === 'manager') v.push('orders', 'cards');
-  if (role === 'admin') v.push('batches', 'menu', 'settings');
+  if (role === 'admin') v.push('reports', 'batches', 'menu', 'settings');
   return v;
 }
 
@@ -378,7 +380,7 @@ function renderNav() {
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
   const nav = [{ key: 'sale', label: 'New sale' }];
   if (role === 'admin' || role === 'manager') nav.push({ key: 'orders', label: 'Orders & reconciliation' }, { key: 'cards', label: 'Loyalty cards' });
-  if (role === 'admin') nav.push({ key: 'batches', label: 'Card batches' }, { key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
+  if (role === 'admin') nav.push({ key: 'reports', label: 'Reports' }, { key: 'batches', label: 'Card batches' }, { key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
   return `<nav class="main-nav" aria-label="Main navigation">
     ${nav.map(n => `<button type="button" class="nav-btn ${view === n.key ? 'active' : ''}" data-action="navigate" data-view="${n.key}">
       ${esc(n.label)}${n.key === 'sale' && count ? ` <span class="nav-count">${count}</span>` : ''}
@@ -407,6 +409,7 @@ function renderLoginView() {
 function renderView() {
   if (view === 'orders') return renderOrdersView();
   if (view === 'cards') return renderCardsView();
+  if (view === 'reports') return renderReportsView();
   if (view === 'batches') return renderBatchesView();
   if (view === 'menu') return renderMenuManager();
   if (view === 'settings') return renderSettingsView();
@@ -909,6 +912,221 @@ function renderCardsView() {
     <div style="margin-top:12px">${resultHtml}</div>
   </section>
   <div class="banner" style="margin-top:12px"><strong>Lost-card rule:</strong> the old Active card becomes Lost and stops working. The replacement Unissued card keeps the same customer and exact punch balance, so today's meal-window limit follows the customer. A Completed or Lost card cannot be replaced here.${cloudMode ? '' : ' Demo customers you can search: <strong>Demo Active / 1111</strong>, <strong>Demo Nine / 2222</strong>, <strong>Demo Free / 3333</strong>.'}</div>`;
+}
+
+/* ------------------------------- reports ------------------------------- */
+
+function defaultReportRange() {
+  const to = getEtDateKey();
+  return { from: addDaysDateKey(to, -6), to };
+}
+
+function csvCell(value) {
+  const s = String(value ?? '');
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function downloadCsvFile(filename, rows) {
+  const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), filename);
+}
+
+function renderReportsView() {
+  const fallback = defaultReportRange();
+  const from = reportState.from || fallback.from;
+  const to = reportState.to || fallback.to;
+  const r = reportState.loaded ? buildReport({ orders: reportState.orders, loyaltyTransactions: reportState.loyaltyTransactions, replacements: reportState.replacements, from, to }) : null;
+  const none = cols => `<tr><td colspan="${cols}" class="muted">None in this period.</td></tr>`;
+  const error = reportState.error ? `<div class="error-box" role="alert">${esc(reportState.error)}</div>` : '';
+  const loading = reportState.loading ? '<span class="mini-badge badge-amber">Loading report…</span>' : '';
+  let reportArea = `<div class="empty-state">Choose a date range and press <strong>Show report</strong>.</div>`;
+  if (r) {
+    const t = r.totals;
+    const dayRows = r.byDay.map(d => `<tr><td>${esc(d.date)}</td><td>${d.orders}</td><td>${formatMoney(d.salesCents)}</td><td>${formatMoney(d.tipsCents)}</td><td>${d.specials}</td><td>${d.free}</td><td>${d.refundCount} · ${formatMoney(d.refundCents)}</td></tr>`).join('');
+    const cashierRows = r.byCashier.map(c => `<tr><td>${esc(c.cashier)}</td><td>${c.orders}</td><td>${formatMoney(c.salesCents)}</td><td>${formatMoney(c.tipsCents)}</td><td>${c.specials}</td><td>${c.free}</td><td>${c.refundCount} · ${formatMoney(c.refundCents)}</td></tr>`).join('');
+    const paymentRows = r.byPayment.map(p => `<tr><td>${esc(p.label)}</td><td>${p.orders}</td><td>${formatMoney(p.salesCents)}</td></tr>`).join('');
+    const refundRows = r.refundedOrders.map(o => `<tr><td>${esc(o.refundedAt ? formatEtTime(o.refundedAt, true) : '—')}</td><td><strong>${esc(o.refCode)}</strong></td><td>${esc(o.paymentLabel || '')}</td><td>${formatMoney(o.totalCents)}</td><td>${esc(o.cashier || '')}</td><td>${esc(o.refundedBy || '')}</td><td>${esc(o.refundReason || '')}</td></tr>`).join('');
+    const replRows = reportState.replacements.map(x => `<tr><td>${x.issuedAt ? esc(formatEtTime(x.issuedAt, true)) : '—'}</td><td>${esc(x.issuedBy || '')}</td><td>••${esc(String(x.oldCard || '').slice(-4))}</td><td>••${esc(String(x.newCard || '').slice(-4))}</td></tr>`).join('');
+    reportArea = `
+      ${error}
+      <div class="stat-grid" style="margin-bottom:14px">
+        <div class="stat"><div class="stat-value">${formatMoney(t.salesCents)}</div><div class="stat-label">Sales collected (paid, net of refunds)</div></div>
+        <div class="stat"><div class="stat-value">${t.paidOrders}</div><div class="stat-label">Paid orders</div></div>
+        <div class="stat"><div class="stat-value">${formatMoney(t.averageTicketCents)}</div><div class="stat-label">Average ticket</div></div>
+        <div class="stat"><div class="stat-value">${formatMoney(t.tipsCents)}</div><div class="stat-label">Tips</div></div>
+        <div class="stat"><div class="stat-value">${formatMoney(t.taxCents)}</div><div class="stat-label">Tax collected</div></div>
+        <div class="stat"><div class="stat-value">${formatMoney(t.cashCents)}</div><div class="stat-label">Cash sales</div></div>
+        <div class="stat"><div class="stat-value">${formatMoney(t.electronicCents)}</div><div class="stat-label">Electronic sales</div></div>
+        <div class="stat"><div class="stat-value">${t.refundCount} · ${formatMoney(t.refundCents)}</div><div class="stat-label">Refunded orders / amount</div></div>
+        <div class="stat"><div class="stat-value">${t.specials}</div><div class="stat-label">$7 specials sold</div></div>
+        <div class="stat"><div class="stat-value">${t.free}</div><div class="stat-label">Free meals served</div></div>
+      </div>
+      <div class="banner" style="margin-bottom:12px"><strong>By meal window (specials only):</strong> Breakfast ${r.byWindow.breakfast} · Lunch ${r.byWindow.lunch} · Dinner ${r.byWindow.dinner}</div>
+      <section class="panel" style="margin-bottom:12px">
+        <div class="section-title"><h4>By day</h4><span class="small-note">Newest day first · refunds shown separately</span></div>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Date</th><th>Paid orders</th><th>Sales</th><th>Tips</th><th>$7 specials</th><th>Free meals</th><th>Refunds</th></tr></thead><tbody>${dayRows || none(7)}</tbody></table></div>
+      </section>
+      <section class="panel" style="margin-bottom:12px">
+        <div class="section-title"><h4>By cashier</h4></div>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Cashier</th><th>Paid orders</th><th>Sales</th><th>Tips</th><th>$7 specials</th><th>Free meals</th><th>Refunds</th></tr></thead><tbody>${cashierRows || none(7)}</tbody></table></div>
+      </section>
+      <section class="panel" style="margin-bottom:12px">
+        <div class="section-title"><h4>By payment method</h4></div>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Payment</th><th>Paid orders</th><th>Sales</th></tr></thead><tbody>${paymentRows || none(3)}</tbody></table></div>
+      </section>
+      <section class="panel" style="margin-bottom:12px">
+        <div class="section-title"><h4>Refunded orders</h4><span class="small-note">Same-day full refunds recorded by Admin/Manager</span></div>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Refunded</th><th>Ref</th><th>Payment</th><th>Amount</th><th>Cashier</th><th>Refunded by</th><th>Reason</th></tr></thead><tbody>${refundRows || none(7)}</tbody></table></div>
+      </section>
+      <section class="panel" style="margin-bottom:12px">
+        <div class="section-title"><h4>Lost-card replacements</h4></div>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Time</th><th>By</th><th>Old card</th><th>New card</th></tr></thead><tbody>${replRows || none(4)}</tbody></table></div>
+      </section>`;
+  } else if (reportState.loading) {
+    reportArea = `<div class="panel"><div class="empty-state">Loading report…</div></div>`;
+  } else if (reportState.error) {
+    reportArea = error;
+  }
+
+  const cardCounts = state.cards.reduce((a, c) => { a[c.status] = (a[c.status] || 0) + 1; return a; }, {});
+  const batches = batchSummaries(state.cards);
+  const cardReport = `<div class="stat-grid" style="margin-bottom:12px">
+      <div class="stat"><div class="stat-value">${cardCounts.Active || 0}</div><div class="stat-label">Active cards</div></div>
+      <div class="stat"><div class="stat-value">${cardCounts.Unissued || 0}</div><div class="stat-label">Unissued stock</div></div>
+      <div class="stat"><div class="stat-value">${cardCounts.Completed || 0}</div><div class="stat-label">Completed cards</div></div>
+      <div class="stat"><div class="stat-value">${cardCounts.Lost || 0}</div><div class="stat-label">Lost cards</div></div>
+      <div class="stat"><div class="stat-value">${batches.length}</div><div class="stat-label">Card batches</div></div>
+    </div>
+    <p class="small-note">Current card-stock snapshot (all time). Use <strong>Loyalty cards</strong> for customer lookup/replacement and <strong>Card batches</strong> for print-ready ZIPs. Export all cards for a spreadsheet backup.</p>`;
+
+  return `<div class="view-head">
+    <div><p class="eyebrow">Admin only · Florida dates</p><h2>Sales &amp; card reports</h2><p>Date-range sales reports and the current loyalty card stock report.</p></div>
+    <div class="toolbar"><button type="button" class="btn outline small" data-action="export-report-csv" ${r ? '' : 'disabled'}>Export sales CSV</button><button type="button" class="btn outline small" data-action="export-cards-csv">Export all cards CSV</button></div>
+  </div>
+  <section class="panel" style="margin-bottom:14px">
+    <div class="section-title"><h4>Date range (Florida time)</h4>${loading}</div>
+    <div class="toolbar" style="margin-bottom:10px">
+      <button type="button" class="btn outline small" data-action="report-preset" data-preset="today">Today</button>
+      <button type="button" class="btn outline small" data-action="report-preset" data-preset="7">Last 7 days</button>
+      <button type="button" class="btn outline small" data-action="report-preset" data-preset="30">Last 30 days</button>
+    </div>
+    <form data-form="report-range" class="form-row-2" style="align-items:end">
+      <label class="field"><span>From</span><input type="date" name="from" value="${esc(from)}" required></label>
+      <label class="field"><span>To</span><input type="date" name="to" value="${esc(to)}" required></label>
+      <div><button type="submit" class="btn" ${reportState.loading ? 'disabled' : ''}>Show report</button></div>
+    </form>
+    <p class="small-note" style="margin-top:8px">Maximum 92 days per report. Example: last 30 days includes today and the previous 29 days.</p>
+  </section>
+  ${reportArea}
+  <section class="panel" style="margin-top:14px">
+    <div class="section-title"><h4>Card report — current stock</h4><span class="small-note">All-time snapshot</span></div>
+    ${cardReport}
+  </section>`;
+}
+
+function reportRangeFromOptions(options = {}) {
+  const today = getEtDateKey();
+  if (options.preset === 'today') return { from: today, to: today };
+  if (options.preset === '7' || options.preset === '30') {
+    return { from: addDaysDateKey(today, -(Number(options.preset) - 1)), to: today };
+  }
+  const from = String(options.from || '').trim();
+  const to = String(options.to || '').trim();
+  const validDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
+  if (!validDate(from) || !validDate(to)) throw new Error('Please choose valid From and To dates.');
+  if (from > to) throw new Error('The start date must not be after the end date.');
+  const days = Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000) + 1;
+  if (days > 92) throw new Error('Choose a range of up to 92 days.');
+  return { from, to };
+}
+
+async function loadReportRange(options = {}) {
+  if (reportState.loading) return;
+  let range;
+  try { range = reportRangeFromOptions(options); }
+  catch (err) { reportState = { ...reportState, loading: false, error: err.message }; render(); return; }
+  reportState = { ...reportState, loading: true, error: '', from: range.from, to: range.to };
+  render();
+  try {
+    if (cloudMode) {
+      const res = await cloud.rpc('pos_get_report', { p_from: range.from, p_to: range.to });
+      if (!res?.ok) throw new Error(res?.error || 'Could not load the report.');
+      reportState = {
+        loaded: true, loading: false, error: '', from: res.from || range.from, to: res.to || range.to,
+        orders: res.orders || [], loyaltyTransactions: res.loyaltyTransactions || [], replacements: res.replacements || []
+      };
+    } else {
+      const replacements = (state.cards || []).filter(c => {
+        if (!c.replacedFromCardNumber || !c.issuedAt) return false;
+        const d = getEtDateKey(new Date(c.issuedAt));
+        return d >= range.from && d <= range.to;
+      }).map(c => ({ newCard: c.number, oldCard: c.replacedFromCardNumber, issuedAt: c.issuedAt, issuedBy: c.issuedBy || '' }));
+      reportState = {
+        loaded: true, loading: false, error: '', from: range.from, to: range.to,
+        orders: state.orders || [], loyaltyTransactions: state.loyaltyTransactions || [], replacements
+      };
+    }
+    render();
+  } catch (err) {
+    if (cloudMode && (err?.status === 401 || /AUTH_REQUIRED/i.test(err.message || ''))) {
+      reportState = { ...reportState, loading: false };
+      await handleCloudFailure(err);
+      return;
+    }
+    reportState = { ...reportState, loaded: false, loading: false, error: err?.message || 'Could not load the report.' };
+    render();
+  }
+}
+
+function reportScopedOrders() {
+  const from = reportState.from, to = reportState.to;
+  return (reportState.orders || []).filter(o => {
+    const d = o.businessDate || getEtDateKey(new Date(o.createdAt));
+    return d >= from && d <= to;
+  }).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
+function exportReportCsv() {
+  if (!reportState.loaded) { showToast('Load a report first.', 'error'); return; }
+  const orders = reportScopedOrders();
+  const dollars = c => (Number(c || 0) / 100).toFixed(2);
+  const rows = [[
+    'business_date', 'created_at', 'ref', 'status', 'cashier', 'payment', 'tier', 'order_type',
+    'subtotal', 'service_charge', 'manual_discount', 'tax', 'tip', 'total',
+    'loyalty_type', 'loyalty_card_ending', 'refunded_at', 'refunded_by', 'refund_reason', 'reconciled'
+  ]];
+  for (const o of orders) {
+    rows.push([
+      o.businessDate || '', o.createdAt || '', o.refCode || '', o.status || 'paid', o.cashier || '',
+      o.paymentLabel || o.paymentMethod || '', o.tier || '', o.orderType || '',
+      dollars(o.subtotalCents), dollars(o.serviceChargeCents), dollars(o.manualDiscountCents),
+      dollars(o.taxCents), dollars(o.tipCents), dollars(o.totalCents),
+      o.loyalty?.type || '', o.loyalty?.cardEnding || '', o.refundedAt || '', o.refundedBy || '',
+      o.refundReason || '', o.reconciled ? 'yes' : 'no'
+    ]);
+  }
+  downloadCsvFile(`saunz-sales-${reportState.from}_to_${reportState.to}.csv`, rows);
+  showToast(`Sales CSV downloaded: ${orders.length} orders.`);
+}
+
+function exportCardsCsv() {
+  const customers = new Map((state.customers || []).map(c => [c.id, c]));
+  const rows = [[
+    'card_number', 'status', 'punches', 'customer_id', 'last_name', 'phone_last4', 'batch',
+    'issued_at', 'issued_by', 'completed_at', 'replaced_from', 'replaced_by', 'notes'
+  ]];
+  const cards = [...(state.cards || [])].sort((a, b) => a.number.localeCompare(b.number));
+  for (const c of cards) {
+    const customer = customers.get(c.customerId);
+    rows.push([
+      c.number, c.status, Number(c.punchCount) || 0, c.customerId || '', customer?.lastName || '',
+      customer?.phoneLast4 || '', /^batch:/.test(c.notes || '') ? c.notes.slice(6) : '',
+      c.issuedAt || '', c.issuedBy || '', c.completedAt || '', c.replacedFromCardNumber || '',
+      c.replacedByCardNumber || '', c.notes || ''
+    ]);
+  }
+  downloadCsvFile(`saunz-cards-all-${getEtDateKey()}.csv`, rows);
+  showToast(`Card CSV downloaded: ${cards.length} cards.`);
 }
 
 /* --------------------------- stock card batches --------------------------- */
@@ -1559,9 +1777,17 @@ async function onActionClick(event) {
   if (action === 'navigate') {
     view = el.dataset.view;
     if (view === 'sale') activeCategoryId = activeCategoryId || state.categories.find(c => c.active)?.id;
+    if (view === 'reports') {
+      render();
+      await loadReportRange(reportState.loaded && reportState.from ? { from: reportState.from, to: reportState.to } : { preset: '7' });
+      return;
+    }
     render();
     return;
   }
+  if (action === 'report-preset') { await loadReportRange({ preset: el.dataset.preset }); return; }
+  if (action === 'export-report-csv') { exportReportCsv(); return; }
+  if (action === 'export-cards-csv') { exportCardsCsv(); return; }
   if (action === 'select-category') { activeCategoryId = el.dataset.category; render(); return; }
   if (action === 'add-item') {
     const item = findItem(state, el.dataset.id);
@@ -1690,6 +1916,10 @@ async function onFormSubmit(event) {
   try {
     if (kind === 'cloud-login') {
       await cloudDoLogin(String(fd.get('email') || ''), String(fd.get('password') || ''));
+      return;
+    }
+    if (kind === 'report-range') {
+      await loadReportRange({ from: String(fd.get('from') || ''), to: String(fd.get('to') || '') });
       return;
     }
     if (kind === 'custom-tip') {
