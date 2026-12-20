@@ -664,6 +664,7 @@ function renderModal() {
     case 'refund': return renderRefundModal();
     case 'replace-card': return renderReplaceCardModal();
     case 'batch-print': return renderBatchPrintModal();
+    case 'reset-test-data': return renderResetTestDataModal();
     case 'item': return renderItemModal();
     case 'category': return renderCategoryModal();
     case 'flavor-edit': return renderFlavorEditModal();
@@ -1184,6 +1185,27 @@ function renderBatchesView() {
   </section>`;
 }
 
+function renderResetTestDataModal() {
+  if (role !== 'admin') {
+    return modalFrame('Admin only', '', `<div class="banner">Only an Admin can reset test data.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
+  }
+  const cardCount = (state.cards || []).length;
+  const customerCount = (state.customers || []).length;
+  return modalFrame('Remove all test data?', 'Admin only · use this before you hand the live POS to the client',
+    `<div class="banner red" style="margin-bottom:10px"><strong>This cannot be undone.</strong> Every order, loyalty transaction, customer, card/batch and daily reference counter in the live cloud will be permanently deleted.</div>
+    <ul class="small-note" style="margin:8px 0 10px 20px;line-height:1.6">
+      <li><strong>Deleted:</strong> all orders and loyalty transactions (all dates)</li>
+      <li><strong>Deleted:</strong> all customers (currently ${customerCount}) and all cards/batches (currently ${cardCount}, including Unissued cards)</li>
+      <li><strong>Deleted:</strong> daily reference counters → next sale reference starts again from 1001</li>
+      <li><strong>Kept:</strong> menu, categories, prices, flavors, specials, settings and staff accounts</li>
+    </ul>
+    <form data-form="reset-test-data" class="form-grid">
+      <label class="field"><span>Type DELETE TEST DATA to confirm</span><input id="resetConfirmInput" name="confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="DELETE TEST DATA"></label>
+      <label class="check-row"><input type="checkbox" name="ack" required> I have made any backup I need and understand that this permanently deletes all test work.</label>
+      <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Cancel</button><button type="submit" class="btn">Permanently remove all test data</button></div>
+    </form>`);
+}
+
 function renderBatchPrintModal() {
   const label = batchPrint.label;
   const cards = unissuedCardsForBatch(state.cards, label);
@@ -1561,7 +1583,8 @@ function renderSettingsView() {
       </tbody></table></div>
       <p class="small-note">The printed menu’s second price includes the non-cash service charge. Cash uses the first price. If Admin changes the mapping, the totals use the new tier immediately.</p>
     </section>
-    <div class="modal-actions" style="justify-content:flex-start"><button type="submit" class="btn big">Save settings</button><span style="flex:1"></span>${cloudMode ? '<span class="small-note">Cloud mode — demo reset is disabled.</span>' : '<button type="button" class="btn outline" data-action="reset-demo">Reset demo data</button>'}</div>
+    ${cloudMode ? `<section class="panel" style="border:1px solid #E7B8B8;background:#FFF6F6;margin-bottom:14px"><div class="section-title"><h4>Danger zone — before client handover</h4></div><p class="small-note">Remove every test order, loyalty transaction, customer, card/batch and reference counter from the live cloud. Menu, settings and staff accounts stay. This cannot be undone.</p><button type="button" class="btn" data-action="open-reset-test-data">Remove all test data…</button></section>` : ''}
+    <div class="modal-actions" style="justify-content:flex-start"><button type="submit" class="btn big">Save settings</button><span style="flex:1"></span>${cloudMode ? '<span class="small-note">Use the danger zone above only before handover.</span>' : '<button type="button" class="btn outline" data-action="reset-demo">Reset demo data</button>'}</div>
   </form>`;
 }
 
@@ -1905,6 +1928,13 @@ async function onActionClick(event) {
     location.reload();
     return;
   }
+  if (action === 'open-reset-test-data') {
+    if (!cloudMode || role !== 'admin') return;
+    modal = { type: 'reset-test-data' };
+    pendingFocusSelector = '#resetConfirmInput';
+    render();
+    return;
+  }
 }
 
 async function onFormSubmit(event) {
@@ -1920,6 +1950,23 @@ async function onFormSubmit(event) {
     }
     if (kind === 'report-range') {
       await loadReportRange({ from: String(fd.get('from') || ''), to: String(fd.get('to') || '') });
+      return;
+    }
+    if (kind === 'reset-test-data') {
+      if (!cloudMode || role !== 'admin') throw new Error('Only an Admin can reset live test data.');
+      const confirmText = String(fd.get('confirm') || '');
+      if (confirmText !== 'DELETE TEST DATA') throw new Error('Type exactly DELETE TEST DATA to confirm. Nothing was deleted.');
+      if (fd.get('ack') !== 'on') throw new Error('Tick the confirmation checkbox first. Nothing was deleted.');
+      try {
+        const res = await cloud.rpc('pos_reset_test_data', { p_confirm: confirmText });
+        applyCloudBootstrap(res);
+        reportState = { loaded: false, loading: false, error: '', from: '', to: '', orders: [], loyaltyTransactions: [], replacements: [] };
+        cardLookup = { searched: false, lastName: '', phoneLast4: '' };
+        cart = []; paymentMethod = 'cash'; cloudReservedRef = null; clearSaleAdjustments();
+        view = 'settings'; modal = null; render();
+        const rc = res.resetCounts || {};
+        showToast(`All test data removed (${rc.orders ?? 0} orders, ${rc.customers ?? 0} customers, ${rc.cards ?? 0} cards). Menu, settings and staff accounts kept.`);
+      } catch (err) { await handleCloudFailure(err); }
       return;
     }
     if (kind === 'custom-tip') {
