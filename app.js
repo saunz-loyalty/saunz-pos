@@ -1157,14 +1157,10 @@ async function loadStaffList() {
   staffState = { ...staffState, loading: true, error: '' };
   render();
   try {
-    const [list, settings] = await Promise.all([
-      cloud.rpc('pos_admin_list_staff', {}),
-      cloud.authSettings().catch(() => null)
-    ]);
+    const list = await cloud.rpc('pos_admin_list_staff', {});
     staffState = {
       loaded: true, loading: false, error: '',
-      list: Array.isArray(list) ? list : [],
-      autoConfirm: settings && typeof settings.mailer_autoconfirm === 'boolean' ? settings.mailer_autoconfirm : null
+      list: Array.isArray(list) ? list : [], autoConfirm: true
     };
     render();
   } catch (err) {
@@ -1177,11 +1173,7 @@ async function loadStaffList() {
 function renderStaffView() {
   const list = staffState.list || [];
   const meId = cloudUser?.id;
-  const autoBanner = staffState.autoConfirm === true
-    ? '<div class="banner green" style="margin-bottom:12px"><strong>Staff accounts are ready.</strong> Email confirmation is OFF, so a new account can sign in immediately with the password you set.</div>'
-    : staffState.autoConfirm === false
-      ? '<div class="banner red" style="margin-bottom:12px"><strong>Email confirmation is currently ON in Supabase.</strong> New accounts can still be created, but the staff member must confirm the email link before first sign-in. For instant accounts, the owner should go to Supabase → Authentication → Sign In / Providers → Email → turn OFF “Confirm email” → Save, then reload this page.</div>'
-      : '';
+  const autoBanner = '<div class="banner green" style="margin-bottom:12px"><strong>Staff accounts are ready.</strong> New accounts are confirmed automatically by the POS—no email confirmation link is needed. They can sign in immediately with the password you set.</div>';
   const error = staffState.error ? `<div class="error-box" role="alert">${esc(staffState.error)}</div>` : '';
   const roleOptions = (selected, disabled) => ['cashier', 'manager', 'admin'].map(r =>
     `<option value="${r}" ${r === selected ? 'selected' : ''}>${r === 'admin' ? 'Admin — full control' : ROLE_LABELS[r]}</option>`).join('');
@@ -2061,10 +2053,10 @@ async function onFormSubmit(event) {
         const created = await cloud.signUpStaff(email, password, displayName);
         const newUser = created?.user || created;
         if (!newUser?.id) throw new Error('Supabase did not return the new user id. Check Authentication → Users, then reload this list.');
+        if (!created?.access_token) await cloud.rpc('pos_admin_confirm_staff', { p_user_id: newUser.id });
         await cloud.rpc('pos_admin_set_staff', { p_user_id: newUser.id, p_role: staffRole, p_active: true, p_display_name: displayName });
         await loadStaffList();
-        if (created?.access_token) showToast(`Staff account created and activated: ${displayName} · ${ROLE_LABELS[staffRole]}. They can sign in now.`);
-        else showToast(`Account created for ${email}, but email confirmation is ON. The staff member must confirm the Supabase email before first sign-in.`);
+        showToast(`Staff account created and activated: ${displayName} · ${ROLE_LABELS[staffRole]}. They can sign in now.`);
       } catch (err) { await handleCloudFailure(err); }
       return;
     }
