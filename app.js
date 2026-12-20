@@ -43,6 +43,7 @@ let cloudConfigTimer = null;
 let batchPrint = { label: '', partSize: 25, busy: false, message: '', error: false };
 let cardFrontImagePromise = null;
 let reportState = { loaded: false, loading: false, error: '', from: '', to: '', orders: [], loyaltyTransactions: [], replacements: [] };
+let pendingFocusSelector = null;
 
 const CARD_FRONT_URL = 'https://raw.githubusercontent.com/saunz-loyalty/loyalty-app/main/card-front.png';
 
@@ -207,6 +208,7 @@ function lookupLoyaltyCard(raw) {
   const snap = loyaltySnapshot(state, raw, new Date());
   if (!snap.ok) { showToast(snap.error || 'Card not found.', 'error'); return; }
   if (snap.card.status === 'Unissued') {
+    pendingFocusSelector = '#registerLastNameInput';
     modal = { type: 'register-loyalty', cardNumber: snap.number };
     render();
     return;
@@ -349,6 +351,17 @@ function render() {
   const printRoot = document.getElementById('printRoot');
   const printOrder = modal?.type === 'receipt' ? getOrder(modal.orderId) : null;
   printRoot.innerHTML = printOrder ? receiptHtml(printOrder) : '';
+  const focusSelector = pendingFocusSelector;
+  pendingFocusSelector = null;
+  if (focusSelector) {
+    const target = document.querySelector(focusSelector);
+    if (target) { target.focus(); if (typeof target.select === 'function') target.select(); }
+  } else if (!modal && view === 'sale') {
+    // USB scanners type into the focused field. Keep the loyalty scan box ready after a render
+    // so scanning a card from the New sale screen works without clicking the box first.
+    const active = document.activeElement;
+    if (!active || active === document.body) document.getElementById('loyaltyCardInput')?.focus();
+  }
 }
 
 function renderHeader() {
@@ -671,10 +684,10 @@ function renderFlavorModal() {
 function renderRegisterLoyaltyModal() {
   return modalFrame('Register a loyalty card', 'The card must be an Unissued stock card. Only the last name and the last 4 digits of the phone are stored.',
     `<form data-form="register-loyalty" class="form-grid">
-      <label class="field"><span>14-digit card number</span><input name="cardNumber" type="text" inputmode="numeric" autocomplete="off" required maxlength="24" value="${esc(modal.cardNumber || '')}" placeholder="Scan the new card or type its 14 digits"></label>
+      <label class="field"><span>14-digit card number</span><input id="registerCardInput" name="cardNumber" type="text" inputmode="numeric" autocomplete="off" required maxlength="24" value="${esc(modal.cardNumber || '')}" placeholder="Scan the new card or type its 14 digits"></label>
       <div class="form-row-2">
-        <label class="field"><span>Customer last name</span><input name="lastName" type="text" autocomplete="off" maxlength="40" required placeholder="e.g. Smith"></label>
-        <label class="field"><span>Last 4 digits of phone</span><input name="phoneLast4" type="text" inputmode="numeric" autocomplete="off" maxlength="4" required placeholder="1234"></label>
+        <label class="field"><span>Customer last name</span><input id="registerLastNameInput" name="lastName" type="text" autocomplete="off" maxlength="40" required placeholder="e.g. Smith"></label>
+        <label class="field"><span>Last 4 digits of phone</span><input id="registerPhoneInput" name="phoneLast4" type="text" inputmode="numeric" autocomplete="off" maxlength="4" required placeholder="1234"></label>
       </div>
       <p class="small-note">If this person already has an Active card, the app will warn you and ask before issuing another card. A duplicate override is recorded in the audit history.</p>
       <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Cancel</button><button type="submit" class="btn">Register and activate card</button></div>
@@ -1820,7 +1833,7 @@ async function onActionClick(event) {
     if (cart.some(l => l.kind === 'special')) { showToast('Remove the loyalty special from the order first.', 'error'); return; }
     attachedCardNumber = null; chaseConfirmed = false; render(); return;
   }
-  if (action === 'open-register-loyalty') { modal = { type: 'register-loyalty', cardNumber: '' }; render(); return; }
+  if (action === 'open-register-loyalty') { modal = { type: 'register-loyalty', cardNumber: '' }; pendingFocusSelector = '#registerCardInput'; render(); return; }
   if (action === 'qty-minus') { changeQty(el.dataset.key, -1); render(); return; }
   if (action === 'qty-plus') { changeQty(el.dataset.key, 1); render(); return; }
   if (action === 'remove-line') { removeLine(el.dataset.key); render(); return; }
@@ -2195,6 +2208,10 @@ document.addEventListener('keydown', (event) => {
   if (event.target?.id === 'loyaltyCardInput' && event.key === 'Enter') {
     event.preventDefault();
     lookupLoyaltyCard(event.target.value);
+  }
+  if (event.target?.id === 'registerCardInput' && event.key === 'Enter') {
+    event.preventDefault();
+    document.getElementById('registerLastNameInput')?.focus();
   }
 });
 
