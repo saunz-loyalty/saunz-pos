@@ -1,0 +1,4 @@
+meal_window,special_name,menu_price_final_usd,includes_tax,includes_service_charge,earns_punch,free_meal_eligible,active,components_status,components_display_from_banner,notes
+Breakfast,$7 Breakfast Special,7.00,no,no,yes,yes,yes,pending-admin-config,"Pancakes, Bacon & Eggs","Final price $7 for every payment method. Quantities, bacon/sausage choice and whether a drink is included are editable later"
+Lunch,$7 Lunch Special,7.00,no,no,yes,yes,yes,pending-admin-config,"Burger & Chips","Final price $7 for every payment method. Burger type, chips portion and whether a drink is included are editable later"
+Dinner,$7 Dinner Special,7.00,no,no,yes,yes,yes,pending-admin-config,"Wings & Salad","Final price $7 for every payment method. Wing count, salad, dressing, ranch/celery are editable later"

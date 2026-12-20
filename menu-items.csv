@@ -1,0 +1,36 @@
+category,item_name,description,cash_price_usd,zelle_card_cashapp_price_usd,price_status,notes
+Snow Conez,Small,Choose a flavor,3.00,3.18,confirmed,Cash and electronic prices confirmed by client; older drinks card single price superseded
+Snow Conez,Medium,Choose a flavor,5.00,5.23,confirmed,Cash and electronic prices confirmed by client; older drinks card single price superseded
+Snow Conez,Large,Choose a flavor,7.00,7.28,confirmed,Cash and electronic prices confirmed by client; older drinks card single price superseded
+Sides,Potato Chips,,1.00,1.13,provisional,From 31 Oct flyer
+Sides,Fries,,2.00,2.13,provisional,From 31 Oct flyer
+Burgers & Combos,Classic Burger,,5.00,5.23,provisional,From 31 Oct flyer
+Burgers & Combos,Classic Burger Combo,Includes chips and a drink,8.50,8.82,provisional,From 31 Oct flyer
+Burgers & Combos,Cheeseburger,,6.00,6.26,provisional,From 31 Oct flyer
+Burgers & Combos,Cheeseburger Combo,Includes chips and a drink,9.50,9.65,provisional,From 31 Oct flyer
+Burgers & Combos,Cheeseburger w/ Bacon,,7.00,7.28,provisional,From 31 Oct flyer
+Burgers & Combos,Cheeseburger w/ Bacon Combo,Includes chips and a drink,10.50,10.87,provisional,From 31 Oct flyer
+Burgers & Combos,Super Burger,"Includes bacon, cheese, onion, lettuce, tomato and pickles",9.00,9.33,provisional,From 31 Oct flyer
+Burgers & Combos,Super Burger Combo,"Includes bacon, cheese, onion, lettuce, tomato and pickles; includes chips and a drink",12.50,12.93,provisional,From 31 Oct flyer
+Drinks & Z-Creams,Slushies,,1.00,1.13,confirmed,Cash and electronic prices confirmed by client
+Drinks & Z-Creams,Cold Drinks,,3.00,3.15,confirmed,Cash and electronic prices confirmed by client
+Drinks & Z-Creams,Ice-Cold Water,,2.00,2.13,confirmed,Cash and electronic prices confirmed by client
+Drinks & Z-Creams,Z-Creams (Dirty Sodas),Vanilla or Chocolate classic; rotating featured flavors,5.00,5.23,confirmed,Both prices confirmed by client; featured Z-Creams have no separate price
+Breakfast,Muffin,,2.00,2.15,provisional,From 31 Oct flyer
+Breakfast,Mega Muffin Man,"Muffin, bacon or sausage and eggs",5.00,5.23,provisional,From 31 Oct flyer
+Breakfast,Pancakes (3 stacks),,5.00,,pending-second-price,"Client supplied first price $5; electronic price to come. Banner uses pancakes in the $7 Breakfast special; confirm whether also sold separately"
+Add-Ons,Extra Bacon,,1.00,1.05,confirmed,Client confirmed flyer price is correct
+Add-Ons,Lettuce,,0.50,0.50,provisional,From 31 Oct flyer
+Add-Ons,Tomato,,0.50,0.50,provisional,From 31 Oct flyer
+Add-Ons,Raw Onions / Cooked Onions,,0.50,0.50,provisional,From 31 Oct flyer
+Add-Ons,Pickles,,0.50,0.50,provisional,From 31 Oct flyer
+Add-Ons,Extra Cheese,,0.50,0.50,provisional,From 31 Oct flyer
+Unassigned,Extra Bacon / Sausage (2 strips or links),,2.00,,pending-second-price,"Separate from flyer Extra Bacon (confirmed $1.00/$1.05). Confirm whether this $2 item exists separately and its category; electronic price pending"
+"Hot Dogs, Sausage & Combos",Classic Dog,,4.00,4.20,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",Classic Dog Combo,Includes chips and a drink,7.50,7.80,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",2 Dog Combo,Includes chips and a drink,11.50,11.90,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",Loaded Dog,,5.00,5.23,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",1 Loaded Combo,Includes chips and a drink,8.50,8.82,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",2 Loaded Combo,Includes chips and a drink,13.50,13.95,provisional,From 31 Oct flyer
+"Hot Dogs, Sausage & Combos",Smoked Sausage,,5.00,5.23,provisional,From 31 Oct flyer
+Unassigned,Wings (7),,5.00,,pending-second-price,"Client supplied first price $5; electronic price pending. Banner uses wings in the $7 Dinner special; confirm category and whether also sold separately"
