@@ -1168,7 +1168,7 @@ function renderBatchesView() {
   </div>
   <section class="panel">
     <div class="section-title"><h4>Create a new batch of cards</h4><span class="small-note">1 to 500 cards per batch</span></div>
-    <div class="banner" style="margin-bottom:12px"><strong>Card numbers work like keys.</strong> Send the downloaded ZIP files only to the print shop and delete them from your computer afterwards. Do not print test batches for customers. New cards are real Unissued loyalty cards for this POS—they are saved only when you press Generate.</div>
+    <div class="banner" style="margin-bottom:12px"><strong>Card numbers work like keys.</strong> Send the downloaded ZIP files only to the print shop and delete them from your computer afterwards. Only print batches you intend to hand out as real loyalty cards. New cards are saved as Unissued stock for this POS.</div>
     <form data-form="generate-batch" class="form-grid">
       <div class="form-row-2">
         <label class="field"><span>Batch name (2–20 letters, numbers, - or _; no spaces)</span><input name="label" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="2" maxlength="20" placeholder="e.g. B002"></label>
@@ -1187,11 +1187,11 @@ function renderBatchesView() {
 
 function renderResetTestDataModal() {
   if (role !== 'admin') {
-    return modalFrame('Admin only', '', `<div class="banner">Only an Admin can reset test data.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
+    return modalFrame('Admin only', '', `<div class="banner">Only an Admin can reset the data.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
   }
   const cardCount = (state.cards || []).length;
   const customerCount = (state.customers || []).length;
-  return modalFrame('Remove all test data?', 'Admin only · use this before you hand the live POS to the client',
+  return modalFrame('Remove all data?', 'Admin only · use this before you hand the live POS to the client',
     `<div class="banner red" style="margin-bottom:10px"><strong>This cannot be undone.</strong> Every order, loyalty transaction, customer, card/batch and daily reference counter in the live cloud will be permanently deleted.</div>
     <ul class="small-note" style="margin:8px 0 10px 20px;line-height:1.6">
       <li><strong>Deleted:</strong> all orders and loyalty transactions (all dates)</li>
@@ -1200,9 +1200,9 @@ function renderResetTestDataModal() {
       <li><strong>Kept:</strong> menu, categories, prices, flavors, specials, settings and staff accounts</li>
     </ul>
     <form data-form="reset-test-data" class="form-grid">
-      <label class="field"><span>Type DELETE TEST DATA to confirm</span><input id="resetConfirmInput" name="confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="DELETE TEST DATA"></label>
-      <label class="check-row"><input type="checkbox" name="ack" required> I have made any backup I need and understand that this permanently deletes all test work.</label>
-      <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Cancel</button><button type="submit" class="btn">Permanently remove all test data</button></div>
+      <label class="field"><span>Type DELETE ALL DATA to confirm</span><input id="resetConfirmInput" name="confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="DELETE ALL DATA"></label>
+      <label class="check-row"><input type="checkbox" name="ack" required> I have made any backup I need and understand that this permanently deletes all listed data.</label>
+      <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Cancel</button><button type="submit" class="btn">Permanently remove all data</button></div>
     </form>`);
 }
 
@@ -1583,7 +1583,7 @@ function renderSettingsView() {
       </tbody></table></div>
       <p class="small-note">The printed menu’s second price includes the non-cash service charge. Cash uses the first price. If Admin changes the mapping, the totals use the new tier immediately.</p>
     </section>
-    ${cloudMode ? `<section class="panel" style="border:1px solid #E7B8B8;background:#FFF6F6;margin-bottom:14px"><div class="section-title"><h4>Danger zone — before client handover</h4></div><p class="small-note">Remove every test order, loyalty transaction, customer, card/batch and reference counter from the live cloud. Menu, settings and staff accounts stay. This cannot be undone.</p><button type="button" class="btn" data-action="open-reset-test-data">Remove all test data…</button></section>` : ''}
+    ${cloudMode ? `<section class="panel" style="border:1px solid #E7B8B8;background:#FFF6F6;margin-bottom:14px"><div class="section-title"><h4>Danger zone — before client handover</h4></div><p class="small-note">Remove every order, loyalty transaction, customer, card/batch and reference counter from the live cloud. Menu, settings and staff accounts stay. This cannot be undone.</p><button type="button" class="btn" data-action="open-reset-test-data">Remove all data…</button></section>` : ''}
     <div class="modal-actions" style="justify-content:flex-start"><button type="submit" class="btn big">Save settings</button><span style="flex:1"></span>${cloudMode ? '<span class="small-note">Use the danger zone above only before handover.</span>' : '<button type="button" class="btn outline" data-action="reset-demo">Reset demo data</button>'}</div>
   </form>`;
 }
@@ -1953,9 +1953,9 @@ async function onFormSubmit(event) {
       return;
     }
     if (kind === 'reset-test-data') {
-      if (!cloudMode || role !== 'admin') throw new Error('Only an Admin can reset live test data.');
+      if (!cloudMode || role !== 'admin') throw new Error('Only an Admin can reset the live data.');
       const confirmText = String(fd.get('confirm') || '');
-      if (confirmText !== 'DELETE TEST DATA') throw new Error('Type exactly DELETE TEST DATA to confirm. Nothing was deleted.');
+      if (confirmText !== 'DELETE ALL DATA') throw new Error('Type exactly DELETE ALL DATA to confirm. Nothing was deleted.');
       if (fd.get('ack') !== 'on') throw new Error('Tick the confirmation checkbox first. Nothing was deleted.');
       try {
         const res = await cloud.rpc('pos_reset_test_data', { p_confirm: confirmText });
@@ -1965,7 +1965,7 @@ async function onFormSubmit(event) {
         cart = []; paymentMethod = 'cash'; cloudReservedRef = null; clearSaleAdjustments();
         view = 'settings'; modal = null; render();
         const rc = res.resetCounts || {};
-        showToast(`All test data removed (${rc.orders ?? 0} orders, ${rc.customers ?? 0} customers, ${rc.cards ?? 0} cards). Menu, settings and staff accounts kept.`);
+        showToast(`All data removed (${rc.orders ?? 0} orders, ${rc.customers ?? 0} customers, ${rc.cards ?? 0} cards). Menu, settings and staff accounts kept.`);
       } catch (err) { await handleCloudFailure(err); }
       return;
     }
