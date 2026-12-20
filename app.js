@@ -44,6 +44,7 @@ let batchPrint = { label: '', partSize: 25, busy: false, message: '', error: fal
 let cardFrontImagePromise = null;
 let reportState = { loaded: false, loading: false, error: '', from: '', to: '', orders: [], loyaltyTransactions: [], replacements: [] };
 let pendingFocusSelector = null;
+let staffState = { loaded: false, loading: false, error: '', list: [], autoConfirm: null };
 
 const CARD_FRONT_URL = 'https://raw.githubusercontent.com/saunz-loyalty/loyalty-app/main/card-front.png';
 
@@ -316,6 +317,7 @@ function allowedViews() {
   const v = ['sale'];
   if (role === 'admin' || role === 'manager') v.push('orders', 'cards');
   if (role === 'admin') v.push('reports', 'batches', 'menu', 'settings');
+  if (cloudMode && role === 'admin') v.push('staff');
   return v;
 }
 
@@ -393,7 +395,11 @@ function renderNav() {
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
   const nav = [{ key: 'sale', label: 'New sale' }];
   if (role === 'admin' || role === 'manager') nav.push({ key: 'orders', label: 'Orders & reconciliation' }, { key: 'cards', label: 'Loyalty cards' });
-  if (role === 'admin') nav.push({ key: 'reports', label: 'Reports' }, { key: 'batches', label: 'Card batches' }, { key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
+  if (role === 'admin') {
+    nav.push({ key: 'reports', label: 'Reports' }, { key: 'batches', label: 'Card batches' });
+    if (cloudMode) nav.push({ key: 'staff', label: 'Staff accounts' });
+    nav.push({ key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
+  }
   return `<nav class="main-nav" aria-label="Main navigation">
     ${nav.map(n => `<button type="button" class="nav-btn ${view === n.key ? 'active' : ''}" data-action="navigate" data-view="${n.key}">
       ${esc(n.label)}${n.key === 'sale' && count ? ` <span class="nav-count">${count}</span>` : ''}
@@ -423,6 +429,7 @@ function renderView() {
   if (view === 'orders') return renderOrdersView();
   if (view === 'cards') return renderCardsView();
   if (view === 'reports') return renderReportsView();
+  if (view === 'staff') return renderStaffView();
   if (view === 'batches') return renderBatchesView();
   if (view === 'menu') return renderMenuManager();
   if (view === 'settings') return renderSettingsView();
@@ -1143,6 +1150,87 @@ function exportCardsCsv() {
   showToast(`Card CSV downloaded: ${cards.length} cards.`);
 }
 
+/* ----------------------------- staff accounts ----------------------------- */
+
+async function loadStaffList() {
+  if (!cloudMode) return;
+  staffState = { ...staffState, loading: true, error: '' };
+  render();
+  try {
+    const [list, settings] = await Promise.all([
+      cloud.rpc('pos_admin_list_staff', {}),
+      cloud.authSettings().catch(() => null)
+    ]);
+    staffState = {
+      loaded: true, loading: false, error: '',
+      list: Array.isArray(list) ? list : [],
+      autoConfirm: settings && typeof settings.mailer_autoconfirm === 'boolean' ? settings.mailer_autoconfirm : null
+    };
+    render();
+  } catch (err) {
+    if (err?.status === 401 || /AUTH_REQUIRED/i.test(err.message || '')) { await handleCloudFailure(err); return; }
+    staffState = { ...staffState, loading: false, error: err?.message || 'Could not load staff accounts.' };
+    render();
+  }
+}
+
+function renderStaffView() {
+  const list = staffState.list || [];
+  const meId = cloudUser?.id;
+  const autoBanner = staffState.autoConfirm === true
+    ? '<div class="banner green" style="margin-bottom:12px"><strong>Staff accounts are ready.</strong> Email confirmation is OFF, so a new account can sign in immediately with the password you set.</div>'
+    : staffState.autoConfirm === false
+      ? '<div class="banner red" style="margin-bottom:12px"><strong>Email confirmation is currently ON in Supabase.</strong> New accounts can still be created, but the staff member must confirm the email link before first sign-in. For instant accounts, the owner should go to Supabase → Authentication → Sign In / Providers → Email → turn OFF “Confirm email” → Save, then reload this page.</div>'
+      : '';
+  const error = staffState.error ? `<div class="error-box" role="alert">${esc(staffState.error)}</div>` : '';
+  const roleOptions = (selected, disabled) => ['cashier', 'manager', 'admin'].map(r =>
+    `<option value="${r}" ${r === selected ? 'selected' : ''}>${r === 'admin' ? 'Admin — full control' : ROLE_LABELS[r]}</option>`).join('');
+  const staffCards = list.map(s => {
+    const self = s.id === meId;
+    return `<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center">
+        <div><strong>${esc(s.displayName || s.email || 'Staff')}</strong>${self ? ' <span class="mini-badge badge-green">You</span>' : ''}
+          <div class="small-note">${esc(s.email || '')}</div></div>
+        <span class="mini-badge ${s.active ? 'badge-green' : 'badge-red'}">${s.active ? 'Active' : 'Inactive'}</span>
+      </div>
+      <form data-form="staff-update" class="toolbar" style="margin-top:8px">
+        <input type="hidden" name="userId" value="${esc(s.id)}">
+        <input type="hidden" name="displayName" value="${esc(s.displayName || '')}">
+        <select name="role" aria-label="Role for ${esc(s.email || '')}" ${self ? 'disabled' : ''}>${roleOptions(s.role, self)}</select>
+        <label class="check-row"><input type="checkbox" name="active" ${s.active ? 'checked' : ''} ${self ? 'disabled' : ''}> Active</label>
+        <button type="submit" class="btn outline small" ${self ? 'disabled' : ''}>Save role / status</button>
+        ${self ? '<span class="small-note">Your own Admin account can’t be changed while signed in.</span>' : ''}
+      </form>
+    </div>`;
+  }).join('');
+  return `<div class="view-head">
+    <div><p class="eyebrow">Admin only · live staff login</p><h2>Staff accounts</h2><p>Create Manager and Cashier accounts, give the client an Admin account, or deactivate staff who left.</p></div>
+  </div>
+  ${autoBanner}
+  ${error}
+  <section class="panel" style="margin-bottom:14px">
+    <div class="section-title"><h4>Add a staff account</h4><span class="small-note">Supabase Auth email + password login</span></div>
+    <form data-form="staff-create" class="form-grid">
+      <div class="form-row-2">
+        <label class="field"><span>Staff display name</span><input name="displayName" type="text" required maxlength="60" autocomplete="off" placeholder="e.g. Rahim — Cashier"></label>
+        <label class="field"><span>Email for login</span><input name="email" type="email" required autocomplete="off" placeholder="staff@example.com"></label>
+      </div>
+      <div class="form-row-2">
+        <label class="field"><span>Role</span><select name="role"><option value="manager">Manager — sale work, refunds, cards</option><option value="cashier">Cashier — sales only</option><option value="admin">Admin — full control</option></select></label>
+        <label class="field"><span>Temporary password (minimum 8 characters)</span><input name="password" type="text" required minlength="8" autocomplete="off" spellcheck="false" placeholder="Give this password to the staff member"></label>
+      </div>
+      <label class="field"><span>Repeat the password</span><input name="password2" type="text" required minlength="8" autocomplete="off" spellcheck="false"></label>
+      <div><button type="submit" class="btn" ${staffState.loading ? 'disabled' : ''}>Create and activate staff account</button></div>
+    </form>
+    <p class="small-note" style="margin-top:8px">Share the email and temporary password privately with the staff member. The password is never stored by this POS page. There is no in-app password reset yet—use Supabase → Authentication → Users if a password must be reset.</p>
+  </section>
+  <section class="panel">
+    <div class="section-title"><h4>Staff accounts (${list.length})</h4><span class="small-note">${staffState.loading ? 'Loading…' : 'Live from Supabase'}</span></div>
+    ${staffCards || (staffState.loading ? '<div class="empty-state">Loading staff accounts…</div>' : '<div class="empty-state">No staff profiles found.</div>')}
+    <p class="small-note" style="margin-top:10px">Use Save role / status to promote, demote or deactivate an account. The last active Admin and your own Admin account are protected from accidental removal.</p>
+  </section>`;
+}
+
 /* --------------------------- stock card batches --------------------------- */
 
 function renderBatchesView() {
@@ -1805,6 +1893,11 @@ async function onActionClick(event) {
       await loadReportRange(reportState.loaded && reportState.from ? { from: reportState.from, to: reportState.to } : { preset: '7' });
       return;
     }
+    if (view === 'staff') {
+      render();
+      await loadStaffList();
+      return;
+    }
     render();
     return;
   }
@@ -1950,6 +2043,43 @@ async function onFormSubmit(event) {
     }
     if (kind === 'report-range') {
       await loadReportRange({ from: String(fd.get('from') || ''), to: String(fd.get('to') || '') });
+      return;
+    }
+    if (kind === 'staff-create') {
+      if (!cloudMode || role !== 'admin') throw new Error('Only an Admin can create staff accounts.');
+      const displayName = String(fd.get('displayName') || '').trim();
+      const email = String(fd.get('email') || '').trim();
+      const staffRole = String(fd.get('role') || '');
+      const password = String(fd.get('password') || '');
+      const password2 = String(fd.get('password2') || '');
+      if (!displayName) throw new Error('Enter a staff display name.');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address for login.');
+      if (!['admin', 'manager', 'cashier'].includes(staffRole)) throw new Error('Choose a valid staff role.');
+      if (password.length < 8) throw new Error('Use a temporary password of at least 8 characters.');
+      if (password !== password2) throw new Error('The two passwords do not match.');
+      try {
+        const created = await cloud.signUpStaff(email, password, displayName);
+        const newUser = created?.user || created;
+        if (!newUser?.id) throw new Error('Supabase did not return the new user id. Check Authentication → Users, then reload this list.');
+        await cloud.rpc('pos_admin_set_staff', { p_user_id: newUser.id, p_role: staffRole, p_active: true, p_display_name: displayName });
+        await loadStaffList();
+        if (created?.access_token) showToast(`Staff account created and activated: ${displayName} · ${ROLE_LABELS[staffRole]}. They can sign in now.`);
+        else showToast(`Account created for ${email}, but email confirmation is ON. The staff member must confirm the Supabase email before first sign-in.`);
+      } catch (err) { await handleCloudFailure(err); }
+      return;
+    }
+    if (kind === 'staff-update') {
+      if (!cloudMode || role !== 'admin') throw new Error('Only an Admin can update staff accounts.');
+      const userId = String(fd.get('userId') || '');
+      const staffRole = String(fd.get('role') || '');
+      const active = fd.get('active') === 'on';
+      const displayName = String(fd.get('displayName') || '').trim();
+      if (!['admin', 'manager', 'cashier'].includes(staffRole)) throw new Error('Choose a valid staff role.');
+      try {
+        await cloud.rpc('pos_admin_set_staff', { p_user_id: userId, p_role: staffRole, p_active: active, p_display_name: displayName });
+        await loadStaffList();
+        showToast(`Staff account updated: ${displayName || 'account'} · ${ROLE_LABELS[staffRole]} · ${active ? 'Active' : 'Inactive'}.`);
+      } catch (err) { await handleCloudFailure(err); }
       return;
     }
     if (kind === 'reset-test-data') {
@@ -2311,6 +2441,9 @@ async function cloudSignOut() {
   chaseConfirmed = false;
   attachedCardNumber = null;
   cardLookup = { searched: false, lastName: '', phoneLast4: '' };
+  reportState = { loaded: false, loading: false, error: '', from: '', to: '', orders: [], loyaltyTransactions: [], replacements: [] };
+  staffState = { loaded: false, loading: false, error: '', list: [], autoConfirm: null };
+  pendingFocusSelector = null;
   view = 'sale';
   render();
 }
