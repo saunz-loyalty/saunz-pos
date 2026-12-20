@@ -1,0 +1,289 @@
+-- SAUNz POS — Step 2: core schema, staff profiles and bootstrap/read RPCs.
+-- Run after 001_health_check.sql in Supabase Dashboard → SQL Editor → New query → Run.
+-- All application tables have RLS enabled with NO direct policies: staff can only
+-- access them through the controlled SECURITY DEFINER RPCs in public.
+
+create schema if not exists pos_private;
+revoke all on schema pos_private from public;
+
+-- ------------------------------------------------------------------
+-- Staff profiles (linked to Supabase Auth email/password accounts)
+-- ------------------------------------------------------------------
+create table if not exists public.pos_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  display_name text not null default '',
+  role text not null default 'cashier' check (role in ('admin', 'manager', 'cashier')),
+  active boolean not null default false,
+  created_at timestamptz not null default now()
+);
+alter table public.pos_profiles enable row level security;
+revoke all on table public.pos_profiles from anon, authenticated;
+
+create or replace function pos_private.sync_profile_on_signup()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.pos_profiles(user_id, display_name, role, active)
+  values (
+    new.id,
+    coalesce(nullif(new.raw_user_meta_data->>'display_name', ''), split_part(coalesce(new.email, 'staff'), '@', 1)),
+    'cashier',
+    false
+  )
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$$;
+revoke all on function pos_private.sync_profile_on_signup() from public;
+
+drop trigger if exists on_auth_user_created_pos on auth.users;
+create trigger on_auth_user_created_pos
+after insert on auth.users
+for each row execute function pos_private.sync_profile_on_signup();
+
+-- ------------------------------------------------------------------
+-- Config document (same shape as the local prototype: settings,
+-- categories, items, flavors, specials, mealWindows)
+-- ------------------------------------------------------------------
+create table if not exists public.pos_config (
+  id int primary key check (id = 1),
+  doc jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  updated_by uuid
+);
+insert into public.pos_config(id, doc) values (1, '{}'::jsonb) on conflict (id) do nothing;
+alter table public.pos_config enable row level security;
+revoke all on table public.pos_config from anon, authenticated;
+
+-- ------------------------------------------------------------------
+-- Customers and loyalty cards
+-- ------------------------------------------------------------------
+create table if not exists public.pos_customers (
+  id text primary key,
+  last_name text not null,
+  phone_last4 text not null check (phone_last4 ~ '^[0-9]{4}$'),
+  created_at timestamptz not null default now(),
+  created_by text not null default ''
+);
+alter table public.pos_customers enable row level security;
+revoke all on table public.pos_customers from anon, authenticated;
+
+create table if not exists public.pos_cards (
+  card_number text primary key check (card_number ~ '^[0-9]{14}$'),
+  customer_id text references public.pos_customers(id),
+  status text not null check (status in ('Unissued', 'Active', 'Completed', 'Lost')),
+  punch_count int not null default 0 check (punch_count >= 0),
+  issued_at timestamptz,
+  issued_by text not null default '',
+  completed_at timestamptz,
+  replaced_from_card_number text references public.pos_cards(card_number),
+  replaced_by_card_number text references public.pos_cards(card_number),
+  notes text not null default ''
+);
+create index if not exists pos_cards_customer_idx on public.pos_cards(customer_id);
+alter table public.pos_cards enable row level security;
+revoke all on table public.pos_cards from anon, authenticated;
+
+-- ------------------------------------------------------------------
+-- Orders (snapshot payload matches the local POS order object)
+-- ------------------------------------------------------------------
+create table if not exists public.pos_orders (
+  id uuid primary key,
+  ref_code text not null unique,
+  business_date date not null,
+  created_at timestamptz not null default now(),
+  status text not null default 'paid' check (status in ('paid', 'refunded')),
+  reconciled boolean not null default false,
+  reconciled_at timestamptz,
+  reconciled_by uuid,
+  payload jsonb not null
+);
+create index if not exists pos_orders_business_date_idx on public.pos_orders(business_date, created_at desc);
+alter table public.pos_orders enable row level security;
+revoke all on table public.pos_orders from anon, authenticated;
+
+-- ------------------------------------------------------------------
+-- Loyalty ledger
+-- ------------------------------------------------------------------
+create table if not exists public.pos_loyalty_transactions (
+  id uuid primary key default gen_random_uuid(),
+  seq bigint generated by default as identity,
+  business_date date not null,
+  created_at timestamptz not null default now(),
+  meal_window text not null,
+  card_number text not null references public.pos_cards(card_number),
+  customer_id text not null references public.pos_customers(id),
+  type text not null check (type in ('special', 'free')),
+  amount_cents int not null default 0,
+  status text not null default 'completed' check (status in ('completed', 'voided')),
+  order_id uuid not null references public.pos_orders(id),
+  order_ref text not null,
+  cashier_name text not null default '',
+  void_reason text not null default '',
+  voided_by_name text not null default '',
+  voided_at timestamptz
+);
+create unique index if not exists pos_loyalty_order_unique on public.pos_loyalty_transactions(order_id);
+create unique index if not exists pos_loyalty_one_slot on public.pos_loyalty_transactions(customer_id, business_date, meal_window) where status = 'completed';
+create index if not exists pos_loyalty_today_idx on public.pos_loyalty_transactions(business_date, created_at desc);
+alter table public.pos_loyalty_transactions enable row level security;
+revoke all on table public.pos_loyalty_transactions from anon, authenticated;
+
+-- ------------------------------------------------------------------
+-- Daily reference counters
+-- ------------------------------------------------------------------
+create table if not exists public.pos_counters (
+  business_date date primary key,
+  next_chase_ref int not null default 1001,
+  next_free_ref int not null default 1001
+);
+alter table public.pos_counters enable row level security;
+revoke all on table public.pos_counters from anon, authenticated;
+
+-- ------------------------------------------------------------------
+-- Auth helper: active staff member or exception
+-- ------------------------------------------------------------------
+create or replace function pos_private.require_staff(p_roles text[] default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_role text;
+  v_name text;
+begin
+  if v_uid is null then
+    raise exception 'AUTH_REQUIRED' using errcode = '28000';
+  end if;
+  select p.role, p.display_name into v_role, v_name
+  from public.pos_profiles p where p.user_id = v_uid and p.active;
+  if v_role is null then
+    raise exception 'AUTH_REQUIRED: account is missing or inactive' using errcode = '28000';
+  end if;
+  if p_roles is not null and not (v_role = any(p_roles)) then
+    raise exception 'FORBIDDEN: role % cannot do this', v_role using errcode = '42501';
+  end if;
+  return jsonb_build_object('id', v_uid, 'role', v_role, 'displayName', v_name, 'username', v_name);
+end;
+$$;
+revoke all on function pos_private.require_staff(text[]) from public;
+
+-- Who am I (returns ok:false rather than an exception for the login screen)
+create or replace function public.pos_whoami()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare s jsonb;
+begin
+  s := pos_private.require_staff(null);
+  return jsonb_build_object('ok', true, 'user', s);
+exception when others then
+  return jsonb_build_object('ok', false, 'code', case when sqlstate = '28000' then 'auth' when sqlstate = '42501' then 'forbidden' else 'error' end, 'error', sqlerrm);
+end;
+$$;
+
+-- Admin saves the editable configuration document.
+create or replace function public.pos_replace_config(p_doc jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_staff jsonb;
+begin
+  v_staff := pos_private.require_staff(array['admin']);
+  if p_doc is null or jsonb_typeof(p_doc) <> 'object'
+     or jsonb_typeof(p_doc->'settings') <> 'object'
+     or jsonb_typeof(p_doc->'categories') <> 'array'
+     or jsonb_typeof(p_doc->'items') <> 'array'
+     or jsonb_typeof(p_doc->'flavors') <> 'array'
+     or jsonb_typeof(p_doc->'specials') <> 'array' then
+    raise exception 'INVALID_CONFIG: expected settings + categories + items + flavors + specials';
+  end if;
+  update public.pos_config
+     set doc = p_doc, updated_at = now(), updated_by = (v_staff->>'id')::uuid
+   where id = 1;
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- All data needed to run the PWA on this staff member's terminal.
+create or replace function public.pos_bootstrap()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_staff jsonb := pos_private.require_staff(null);
+  v_today date := (now() at time zone 'America/New_York')::date;
+  v_cfg jsonb;
+begin
+  select doc into v_cfg from public.pos_config where id = 1;
+  return jsonb_build_object(
+    'ok', true,
+    'me', v_staff,
+    'businessDate', v_today,
+    'config', coalesce(v_cfg, '{}'::jsonb),
+    'customers', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', c.id, 'lastName', c.last_name, 'phoneLast4', c.phone_last4,
+        'createdAt', c.created_at, 'createdBy', c.created_by
+      ) order by c.created_at) from public.pos_customers c), '[]'::jsonb),
+    'cards', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'number', c.card_number, 'customerId', c.customer_id, 'status', c.status,
+        'punchCount', c.punch_count, 'issuedAt', c.issued_at, 'issuedBy', c.issued_by,
+        'completedAt', c.completed_at, 'replacedFromCardNumber', c.replaced_from_card_number,
+        'replacedByCardNumber', c.replaced_by_card_number, 'notes', c.notes
+      ) order by c.card_number) from public.pos_cards c), '[]'::jsonb),
+    'loyaltyTransactions', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', t.id::text, 'timestamp', t.created_at, 'businessDate', t.business_date,
+        'mealWindow', t.meal_window, 'cardNumber', t.card_number, 'customerId', t.customer_id,
+        'type', t.type, 'amountCents', t.amount_cents, 'status', t.status,
+        'orderId', t.order_id, 'orderRef', t.order_ref, 'cashier', t.cashier_name,
+        'voidReason', t.void_reason, 'voidedBy', t.voided_by_name, 'voidedAt', t.voided_at
+      ) order by t.created_at desc) from public.pos_loyalty_transactions t where t.business_date = v_today), '[]'::jsonb),
+    'orders', coalesce((
+      select jsonb_agg(o.payload
+          || jsonb_build_object('status', o.status, 'reconciled', o.reconciled,
+               'reconciledAt', o.reconciled_at, 'reconciledBy', o.reconciled_by)
+          order by o.created_at desc)
+      from public.pos_orders o where o.business_date = v_today), '[]'::jsonb),
+    'counters', jsonb_build_object(
+      'refByDate', coalesce((select jsonb_object_agg(k.business_date::text, k.next_chase_ref) from public.pos_counters k where k.business_date = v_today), '{}'::jsonb),
+      'freeByDate', coalesce((select jsonb_object_agg(k.business_date::text, k.next_free_ref) from public.pos_counters k where k.business_date = v_today), '{}'::jsonb)
+    )
+  );
+end;
+$$;
+
+-- Function execution grants (only signed-in staff; anon cannot call these).
+revoke all on function public.pos_whoami() from public;
+revoke all on function public.pos_replace_config(jsonb) from public;
+revoke all on function public.pos_bootstrap() from public;
+-- pos_whoami is harmless without a JWT (it returns ok:false/auth). Allow anon so
+-- the developer can verify deployment before any staff Auth user exists.
+grant execute on function public.pos_whoami() to anon, authenticated;
+grant execute on function public.pos_replace_config(jsonb) to authenticated;
+grant execute on function public.pos_bootstrap() to authenticated;
+
+-- ------------------------------------------------------------------
+-- FIRST ADMIN (run manually once after creating the Auth user)
+-- 1) Authentication → Users → Add user: email + password (auto-confirm).
+-- 2) Then run in SQL Editor, replacing the email:
+--
+-- update public.pos_profiles p
+--    set role = 'admin', active = true, display_name = 'Owner'
+--   from auth.users u
+--  where u.id = p.user_id and u.email = 'OWNER_EMAIL_HERE';
+-- ------------------------------------------------------------------
