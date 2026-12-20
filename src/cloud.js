@@ -66,6 +66,25 @@ export class CloudClient {
     return this.session;
   }
 
+  /** Admin-driven staff account creation through Supabase Auth's public signup endpoint.
+   *  Does NOT replace the current admin session. If email confirmation is enabled in
+   *  Supabase, the returned signup has no access_token and the staff must confirm first.
+   */
+  async signUpStaff(email, password, displayName = '') {
+    return this._authRequest('/signup', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: String(email).trim(),
+        password: String(password),
+        data: { display_name: String(displayName || '').trim() }
+      })
+    });
+  }
+
+  async authSettings() {
+    return this._authRequest('/settings', { method: 'GET' });
+  }
+
   _setSessionFromAuthResponse(data) {
     if (!data?.access_token) throw new Error('No access token returned by Supabase Auth');
     this.session = {
