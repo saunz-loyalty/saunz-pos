@@ -7,6 +7,7 @@ import {
   loyaltySnapshot, registerLoyaltyCard, applyLoyaltyForPaidOrder, voidLoyaltyForOrder, replaceLostCard,
   cleanLastName, formatCardNumber
 } from './src/loyalty.js';
+import { generateCardBatch, batchSummaries } from './src/card-batches.js';
 import { CloudClient, configDocFromState, stateFromBootstrap } from './src/cloud.js';
 
 const STORAGE_KEY = 'saunz-pos-state-v1';
@@ -38,6 +39,10 @@ let cloudLoginError = '';
 let cloudLoginBusy = false;
 let cloudReservedRef = null;
 let cloudConfigTimer = null;
+let batchPrint = { label: '', partSize: 25, busy: false, message: '', error: false };
+let cardFrontImagePromise = null;
+
+const CARD_FRONT_URL = 'https://raw.githubusercontent.com/saunz-loyalty/loyalty-app/main/card-front.png';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -306,7 +311,7 @@ function chooseFlavor(itemId, flavorName) {
 function allowedViews() {
   const v = ['sale'];
   if (role === 'admin' || role === 'manager') v.push('orders', 'cards');
-  if (role === 'admin') v.push('menu', 'settings');
+  if (role === 'admin') v.push('batches', 'menu', 'settings');
   return v;
 }
 
@@ -373,7 +378,7 @@ function renderNav() {
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
   const nav = [{ key: 'sale', label: 'New sale' }];
   if (role === 'admin' || role === 'manager') nav.push({ key: 'orders', label: 'Orders & reconciliation' }, { key: 'cards', label: 'Loyalty cards' });
-  if (role === 'admin') nav.push({ key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
+  if (role === 'admin') nav.push({ key: 'batches', label: 'Card batches' }, { key: 'menu', label: 'Menu manager' }, { key: 'settings', label: 'Settings' });
   return `<nav class="main-nav" aria-label="Main navigation">
     ${nav.map(n => `<button type="button" class="nav-btn ${view === n.key ? 'active' : ''}" data-action="navigate" data-view="${n.key}">
       ${esc(n.label)}${n.key === 'sale' && count ? ` <span class="nav-count">${count}</span>` : ''}
@@ -402,6 +407,7 @@ function renderLoginView() {
 function renderView() {
   if (view === 'orders') return renderOrdersView();
   if (view === 'cards') return renderCardsView();
+  if (view === 'batches') return renderBatchesView();
   if (view === 'menu') return renderMenuManager();
   if (view === 'settings') return renderSettingsView();
   return renderSaleView();
@@ -641,6 +647,7 @@ function renderModal() {
     case 'discount': return renderDiscountModal();
     case 'refund': return renderRefundModal();
     case 'replace-card': return renderReplaceCardModal();
+    case 'batch-print': return renderBatchPrintModal();
     case 'item': return renderItemModal();
     case 'category': return renderCategoryModal();
     case 'flavor-edit': return renderFlavorEditModal();
@@ -901,7 +908,224 @@ function renderCardsView() {
     </form>
     <div style="margin-top:12px">${resultHtml}</div>
   </section>
-  <div class="banner" style="margin-top:12px"><strong>Lost-card rule:</strong> the old Active card becomes Lost and stops working. The replacement Unissued card keeps the same customer and exact punch balance, so today's meal-window limit follows the customer. A Completed or Lost card cannot be replaced here. Demo customers you can search: <strong>Demo Active / 1111</strong>, <strong>Demo Nine / 2222</strong>, <strong>Demo Free / 3333</strong>.</div>`;
+  <div class="banner" style="margin-top:12px"><strong>Lost-card rule:</strong> the old Active card becomes Lost and stops working. The replacement Unissued card keeps the same customer and exact punch balance, so today's meal-window limit follows the customer. A Completed or Lost card cannot be replaced here.${cloudMode ? '' : ' Demo customers you can search: <strong>Demo Active / 1111</strong>, <strong>Demo Nine / 2222</strong>, <strong>Demo Free / 3333</strong>.'}</div>`;
+}
+
+/* --------------------------- stock card batches --------------------------- */
+
+function renderBatchesView() {
+  const batches = batchSummaries(state.cards);
+  const totalBatched = batches.reduce((n, b) => n + b.total, 0);
+  const unissuedBatched = batches.reduce((n, b) => n + b.unissued, 0);
+  const rows = batches.length ? `<div class="table-scroll"><table class="data-table">
+    <thead><tr><th>Batch</th><th>Total</th><th>Unissued</th><th>Active</th><th>Completed</th><th>Lost</th><th>Print-ready</th></tr></thead>
+    <tbody>${batches.map(b => `<tr>
+      <td><strong>${esc(b.label)}</strong></td>
+      <td>${b.total}</td><td>${b.unissued}</td><td>${b.active}</td><td>${b.completed}</td><td>${b.lost}</td>
+      <td><button type="button" class="btn outline small" data-action="open-batch-print" data-label="${esc(b.label)}">ZIP / parts</button></td>
+    </tr>`).join('')}</tbody>
+  </table></div>` : `<div class="empty-state">No generated card batches yet. Generate a batch above to get print-ready card fronts.</div>`;
+  return `<div class="view-head">
+    <div><p class="eyebrow">Admin only · card stock</p><h2>Card batches</h2><p>Generate stock cards and download print-ready card files for the print shop, exactly like the old loyalty app.</p></div>
+  </div>
+  <div class="stat-grid" style="margin-bottom:14px">
+    <div class="stat"><div class="stat-value">${batches.length}</div><div class="stat-label">Card batches</div></div>
+    <div class="stat"><div class="stat-value">${totalBatched}</div><div class="stat-label">Cards in batches</div></div>
+    <div class="stat"><div class="stat-value">${unissuedBatched}</div><div class="stat-label">Unissued in batches</div></div>
+    <div class="stat"><div class="stat-value">${state.cards.filter(c => c.status === 'Unissued' && !/^batch:/.test(c.notes || '')).length}</div><div class="stat-label">Unbatched stock</div></div>
+  </div>
+  <section class="panel">
+    <div class="section-title"><h4>Create a new batch of cards</h4><span class="small-note">1 to 500 cards per batch</span></div>
+    <div class="banner" style="margin-bottom:12px"><strong>Card numbers work like keys.</strong> Send the downloaded ZIP files only to the print shop and delete them from your computer afterwards. Do not print test batches for customers. New cards are real Unissued loyalty cards for this POS—they are saved only when you press Generate.</div>
+    <form data-form="generate-batch" class="form-grid">
+      <div class="form-row-2">
+        <label class="field"><span>Batch name (2–20 letters, numbers, - or _; no spaces)</span><input name="label" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="2" maxlength="20" placeholder="e.g. B002"></label>
+        <label class="field"><span>How many cards (1 to 500)</span><input name="count" type="number" inputmode="numeric" required min="1" max="500" step="1" placeholder="e.g. 50"></label>
+      </div>
+      <label class="check-row"><input type="checkbox" name="confirmed" required> I understand these are real Unissued loyalty cards and the card number files are keys—print only through a trusted print shop.</label>
+      <div><button type="submit" class="btn big">Generate stock cards</button></div>
+    </form>
+  </section>
+  <section class="panel" style="margin-top:14px">
+    <div class="section-title"><h4>Print-ready card batches</h4><span class="small-note">Front PNG + list.csv in ZIP files</span></div>
+    ${rows}
+    <p class="small-note" style="margin-top:10px">Each ZIP contains print-ready card front PNGs named <code>&lt;batch&gt;-###-&lt;number&gt;-front.png</code> plus <code>list.csv</code>. You can split a batch into ZIP parts of 2, 10, 25 or 50 cards. The existing card artwork and barcode are loaded from the original SAUNz loyalty app—internet is needed to prepare a ZIP.</p>
+  </section>`;
+}
+
+function renderBatchPrintModal() {
+  const label = batchPrint.label;
+  const cards = state.cards.filter(c => c.notes === `batch:${label}`);
+  if (!cards.length) {
+    return modalFrame('Batch not found', '', `<div class="banner">No cards were found for batch “${esc(label)}”.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
+  }
+  const size = [2, 10, 25, 50].includes(Number(batchPrint.partSize)) ? Number(batchPrint.partSize) : 25;
+  const parts = Math.ceil(cards.length / size);
+  const buttons = Array.from({ length: parts }, (_, i) => {
+    const from = i * size + 1, to = Math.min(cards.length, (i + 1) * size);
+    return `<button type="button" class="btn outline" data-action="download-batch-part" data-index="${i}" ${batchPrint.busy ? 'disabled' : ''}>Part ${i + 1}: cards ${from} to ${to} (ZIP)</button>`;
+  }).join('');
+  return modalFrame(`Print-ready ZIP — ${label}`, `${cards.length} cards · front PNG + list.csv per ZIP`,
+    `<div class="form-row-2" style="align-items:end">
+      <label class="field"><span>Cards in each ZIP file</span>
+        <select data-change="batch-part-size" ${batchPrint.busy ? 'disabled' : ''}>
+          ${[2, 10, 25, 50].map(v => `<option value="${v}" ${size === v ? 'selected' : ''}>${v}${v === 2 ? ' (for tests)' : ''}</option>`).join('')}
+        </select>
+      </label>
+      <div class="small-note">A batch is split into these parts. Each part is a separate ZIP download.</div>
+    </div>
+    <div class="banner" style="margin:12px 0"><strong>Send the ZIP only to the print shop.</strong> Card numbers work like keys. Delete downloaded ZIPs from your computer after printing. Do not print test batches.</div>
+    <div class="batch-parts">${buttons}</div>
+    <p id="batchPrintMsg" class="small-note" style="margin-top:8px;${batchPrint.error ? 'color:#8A1118;font-weight:700' : ''}" role="status">${esc(batchPrint.message || '')}</p>
+    <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal" ${batchPrint.busy ? 'disabled' : ''}>Close</button></div>`);
+}
+
+function loadCardFrontImage() {
+  if (!cardFrontImagePromise) {
+    cardFrontImagePromise = new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => {
+        cardFrontImagePromise = null;
+        reject(new Error('Could not load the card design from the old loyalty app. Check internet and try again.'));
+      };
+      img.src = CARD_FRONT_URL;
+    });
+  }
+  return cardFrontImagePromise;
+}
+
+function batchRoundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+
+function batchDrawSpaced(ctx, text, centerX, y, spacing) {
+  const widths = [];
+  let total = 0;
+  for (let i = 0; i < text.length; i++) {
+    const w = ctx.measureText(text[i]).width;
+    widths.push(w); total += w;
+  }
+  total += spacing * (text.length - 1);
+  let x = centerX - total / 2;
+  ctx.textAlign = 'left';
+  for (let j = 0; j < text.length; j++) {
+    ctx.fillText(text[j], x, y);
+    x += widths[j] + spacing;
+  }
+}
+
+/** Same card artwork/measurements as the old card-batch.html (1050×600, drawn at 2×). */
+function drawCardFront(canvas, frontImg, number, formatted) {
+  const BASE_W = 1050, BASE_H = 600, SCALE = 2;
+  const BOX = { x: 350, y: 294, w: 663, h: 150, r: 16 };
+  const CENTER_X = 681, BARS_Y = 308, BARS_H = 96, MODULE = 4, TEXT_Y = 431;
+  canvas.width = BASE_W * SCALE; canvas.height = BASE_H * SCALE;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(frontImg, 0, 0, BASE_W, BASE_H);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(BOX.x - 4, BOX.y - 4, BOX.w + 8, BOX.h + 8);
+  batchRoundRectPath(ctx, BOX.x + 1.5, BOX.y + 1.5, BOX.w - 3, BOX.h - 3, BOX.r);
+  ctx.lineWidth = 3; ctx.strokeStyle = '#bbbbbb'; ctx.stroke();
+
+  const tmp = document.createElement('canvas');
+  JsBarcode(tmp, number, {
+    format: 'CODE128', width: MODULE * SCALE, height: BARS_H * SCALE, margin: 0,
+    displayValue: false, background: '#ffffff', lineColor: '#000000'
+  });
+  const bw = tmp.width / SCALE, bh = tmp.height / SCALE;
+  const bx = Math.round((CENTER_X - bw / 2) * SCALE) / SCALE;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(tmp, bx, BARS_Y, bw, bh);
+  ctx.imageSmoothingEnabled = true;
+  ctx.fillStyle = '#111111';
+  ctx.font = 'bold 26px Arial, Helvetica, sans-serif';
+  ctx.textBaseline = 'alphabetic';
+  batchDrawSpaced(ctx, formatted, CENTER_X, TEXT_Y, 4);
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not create the image.')), 'image/png');
+  });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function setBatchPrintStatus(text, isError = false) {
+  batchPrint.message = text;
+  batchPrint.error = isError;
+  const el = document.getElementById('batchPrintMsg');
+  if (el) {
+    el.textContent = text;
+    el.style.color = isError ? '#8A1118' : '';
+    el.style.fontWeight = isError ? '700' : '';
+  }
+}
+
+async function buildBatchPartZip(label, index) {
+  if (batchPrint.busy) return;
+  const cards = state.cards.filter(c => c.notes === `batch:${label}`);
+  if (!cards.length) return;
+  if (typeof JSZip === 'undefined' || typeof JsBarcode === 'undefined') {
+    setBatchPrintStatus('The ZIP/barcode library did not load. Check internet and reopen this dialog.', true);
+    render();
+    return;
+  }
+  const size = [2, 10, 25, 50].includes(Number(batchPrint.partSize)) ? Number(batchPrint.partSize) : 25;
+  const slice = cards.slice(index * size, index * size + size);
+  if (!slice.length) return;
+  batchPrint.busy = true; batchPrint.error = false; batchPrint.message = 'Preparing ZIP…';
+  render();
+  try {
+    const frontImg = await loadCardFrontImage();
+    const canvas = document.createElement('canvas');
+    const zip = new JSZip();
+    const csv = ['file,card_number_formatted,card_number,status'];
+    for (let i = 0; i < slice.length; i++) {
+      const n = slice[i];
+      const formatted = formatCardNumber(n.number);
+      drawCardFront(canvas, frontImg, n.number, formatted);
+      const blob = await canvasToPngBlob(canvas);
+      const seq = String(index * size + i + 1).padStart(3, '0');
+      const fileName = `${label}-${seq}-${n.number}-front.png`;
+      zip.file(fileName, blob);
+      csv.push(`${fileName},${formatted},${n.number},${n.status}`);
+      setBatchPrintStatus(`Drawing card ${i + 1} of ${slice.length}…`);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    zip.file('list.csv', csv.join('\r\n') + '\r\n');
+    setBatchPrintStatus('Packing the ZIP file…');
+    const out = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    triggerBlobDownload(out, `saunz-cards-${label}-part${index + 1}.zip`);
+    batchPrint.message = `Part ${index + 1} saved: ${slice.length} cards.`;
+  } catch (err) {
+    batchPrint.error = true;
+    batchPrint.message = 'Failed: ' + (err && err.message ? err.message : err);
+  }
+  batchPrint.busy = false;
+  render();
 }
 
 /* ----------------------------- menu manager ----------------------------- */
@@ -1304,7 +1528,11 @@ function receiptHtml(o) {
 
 /* ------------------------------- events ------------------------------- */
 
-function closeModal() { modal = null; chaseConfirmed = false; cloudReservedRef = null; render(); }
+function closeModal() {
+  if (batchPrint.busy) { showToast('The ZIP is still being prepared. Please wait for it to finish.', 'error'); return; }
+  if (modal?.type === 'batch-print') batchPrint = { label: '', partSize: 25, busy: false, message: '', error: false };
+  modal = null; chaseConfirmed = false; cloudReservedRef = null; render();
+}
 
 function resetSale() {
   cart = [];
@@ -1407,6 +1635,14 @@ async function onActionClick(event) {
   if (action === 'view-receipt') { modal = { type: 'receipt', orderId: el.dataset.orderId }; render(); return; }
   if (action === 'open-refund') { chaseConfirmed = false; modal = { type: 'refund', orderId: el.dataset.orderId }; render(); return; }
   if (action === 'open-replace') { modal = { type: 'replace-card', oldCardNumber: el.dataset.cardNumber }; render(); return; }
+  if (action === 'open-batch-print') {
+    batchPrint = { label: el.dataset.label || '', partSize: 25, busy: false, message: '', error: false };
+    modal = { type: 'batch-print' }; render(); return;
+  }
+  if (action === 'download-batch-part') {
+    await buildBatchPartZip(el.dataset.label || batchPrint.label, Number(el.dataset.index) || 0);
+    return;
+  }
 
   if (action === 'open-item') { modal = { type: 'item', itemId: el.dataset.id || '', categoryId: el.dataset.category || '' }; render(); return; }
   if (action === 'toggle-item') {
@@ -1494,6 +1730,33 @@ async function onFormSubmit(event) {
       if (!/^\d{4}$/.test(phoneLast4)) throw new Error('Enter exactly 4 digits for the phone number.');
       cardLookup = { searched: true, lastName, phoneLast4 };
       render();
+      return;
+    }
+    if (kind === 'generate-batch') {
+      const label = String(fd.get('label') || '').trim();
+      const count = Number(String(fd.get('count') || '').trim());
+      if (!/^[A-Za-z0-9_-]{2,20}$/.test(label)) throw new Error('The batch name must be 2 to 20 letters, numbers, - or _ (no spaces).');
+      if (!Number.isInteger(count) || count < 1 || count > 500) throw new Error('Choose a number of cards from 1 to 500.');
+      if (fd.get('confirmed') !== 'on') throw new Error('Tick the confirmation box before generating real card numbers.');
+      if (cloudMode) {
+        try {
+          const res = await cloud.rpc('pos_generate_card_batch', { p_label: label, p_count: count });
+          if (!res?.ok) throw new Error(res?.error || 'Could not generate the card batch.');
+          applyCloudBootstrap(res);
+          batchPrint = { label: res.batch?.label || label, partSize: 25, busy: false, message: '', error: false };
+          modal = { type: 'batch-print' };
+          render();
+          showToast(`${count} new cards created in batch ${label}.`);
+        } catch (err) { await handleCloudFailure(err); }
+        return;
+      }
+      const result = generateCardBatch(state, { label, count, by: ROLE_LABELS[role] });
+      if (!result.ok) { showToast(result.error || 'Could not generate the card batch.', 'error'); return; }
+      save();
+      batchPrint = { label: result.label, partSize: 25, busy: false, message: '', error: false };
+      modal = { type: 'batch-print' };
+      render();
+      showToast(`${result.count} new cards created in batch ${result.label}.`);
       return;
     }
     if (kind === 'replace-card') {
@@ -1672,6 +1935,10 @@ async function onChange(event) {
       chaseConfirmed = el.checked;
       // The refund modal has a text reason field; re-rendering would erase it.
       if (modal?.type !== 'refund') render();
+      return;
+    case 'batch-part-size':
+      batchPrint.partSize = Number(el.value) || 25;
+      render();
       return;
     case 'reconcile': {
       const o = getOrder(el.dataset.orderId); if (!o) return;

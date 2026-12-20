@@ -1,8 +1,8 @@
 /* App-shell cache only. Live business data is never cached; in cloud mode it comes from Supabase. */
-const CACHE_NAME = 'saunz-pos-shell-v4';
+const CACHE_NAME = 'saunz-pos-shell-v5';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon.svg',
-  './src/pricing.js', './src/csv.js', './src/seed.js', './src/loyalty.js', './src/cloud.js',
+  './src/pricing.js', './src/csv.js', './src/seed.js', './src/loyalty.js', './src/cloud.js', './src/card-batches.js',
   './data/menu-items.csv', './data/flavors.csv', './data/special-meals.csv'
 ];
 

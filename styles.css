@@ -324,6 +324,10 @@ details[open] summary { margin-bottom: 9px; }
 .login-card .btn.big { width: 100%; }
 .login-card .error-box { margin: 0; }
 
+/* Stock card batches */
+.batch-parts { display: grid; gap: 8px; margin-top: 10px; }
+.batch-parts .btn { width: 100%; justify-content: center; }
+
 @media print {
   html, body { background: #fff !important; }
   body > #app, body > #toast { display: none !important; }
