@@ -1,0 +1,33 @@
+name: Restore POS folder layout
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fix-pos-layout.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  restore-folders:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move flattened uploads into their folders
+        run: |
+          set -euo pipefail
+          mkdir -p src data icons docs scripts tests supabase
+          move_if_exists () { if [ -f "$1" ]; then git mv "$1" "$2"; fi; }
+          for f in pricing.js csv.js seed.js loyalty.js cloud.js; do move_if_exists "$f" "src/$f"; done
+          for f in menu-items.csv flavors.csv special-meals.csv; do move_if_exists "$f" "data/$f"; done
+          move_if_exists icon.svg icons/icon.svg
+          for f in cloud-backend-next.md cloud-mode-test-evidence.md deployment.md login-troubleshooting.md; do move_if_exists "$f" "docs/$f"; done
+          for f in smoke-browser.mjs live-check.mjs; do move_if_exists "$f" "scripts/$f"; done
+          for f in pricing.test.mjs seed.test.mjs loyalty.test.mjs cloud.test.mjs; do move_if_exists "$f" "tests/$f"; done
+          for f in 001_health_check.sql 002_base_schema.sql 003_operations.sql; do move_if_exists "$f" "supabase/$f"; done
+          git config user.name "SAUNz layout bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Restore POS folder layout"
+            git push
+          fi
