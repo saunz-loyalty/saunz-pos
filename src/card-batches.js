@@ -49,6 +49,11 @@ export function batchSummaries(cards) {
   return [...map.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
 }
 
+/** Cards from a batch that are still available for printing/handing out. */
+export function unissuedCardsForBatch(cards, label) {
+  return (cards || []).filter(c => c.notes === `batch:${label}` && c.status === 'Unissued');
+}
+
 export function generateCardBatch(state, { label, count, by = 'Admin', randomDigit = secureRandomDigit } = {}) {
   const lab = String(label ?? '').trim();
   const n = Number(count);
