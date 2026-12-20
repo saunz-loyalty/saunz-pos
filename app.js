@@ -7,7 +7,7 @@ import {
   loyaltySnapshot, registerLoyaltyCard, applyLoyaltyForPaidOrder, voidLoyaltyForOrder, replaceLostCard,
   cleanLastName, formatCardNumber
 } from './src/loyalty.js';
-import { generateCardBatch, batchSummaries } from './src/card-batches.js';
+import { generateCardBatch, batchSummaries, unissuedCardsForBatch } from './src/card-batches.js';
 import { addDaysDateKey, buildReport } from './src/reports.js';
 import { CloudClient, configDocFromState, stateFromBootstrap } from './src/cloud.js';
 
@@ -1153,7 +1153,7 @@ function renderBatchesView() {
     <tbody>${batches.map(b => `<tr>
       <td><strong>${esc(b.label)}</strong></td>
       <td>${b.total}</td><td>${b.unissued}</td><td>${b.active}</td><td>${b.completed}</td><td>${b.lost}</td>
-      <td><button type="button" class="btn outline small" data-action="open-batch-print" data-label="${esc(b.label)}">ZIP / parts</button></td>
+      <td>${b.unissued > 0 ? `<button type="button" class="btn outline small" data-action="open-batch-print" data-label="${esc(b.label)}">ZIP / parts (${b.unissued} Unissued)</button>` : '<span class="small-note">No Unissued cards left to print</span>'}</td>
     </tr>`).join('')}</tbody>
   </table></div>` : `<div class="empty-state">No generated card batches yet. Generate a batch above to get print-ready card fronts.</div>`;
   return `<div class="view-head">
@@ -1177,18 +1177,18 @@ function renderBatchesView() {
       <div><button type="submit" class="btn big">Generate stock cards</button></div>
     </form>
   </section>
-  <section class="panel" style="margin-top:14px">
+  <section class="panel" id="batchListSection" style="margin-top:14px">
     <div class="section-title"><h4>Print-ready card batches</h4><span class="small-note">Front PNG + list.csv in ZIP files</span></div>
     ${rows}
-    <p class="small-note" style="margin-top:10px">Each ZIP contains print-ready card front PNGs named <code>&lt;batch&gt;-###-&lt;number&gt;-front.png</code> plus <code>list.csv</code>. You can split a batch into ZIP parts of 2, 10, 25 or 50 cards. The existing card artwork and barcode are loaded from the original SAUNz loyalty app—internet is needed to prepare a ZIP.</p>
+    <p class="small-note" style="margin-top:10px">After Generate, the new batch appears below—select it by its <strong>batch name</strong> and its <strong>Unissued count</strong>, then press ZIP / parts. Each ZIP contains print-ready card front PNGs named <code>&lt;batch&gt;-###-&lt;number&gt;-front.png</code> plus <code>list.csv</code>—<strong>only cards that are still Unissued</strong> in that batch are included. Active, Completed and Lost cards are excluded. You can split the Unissued cards into ZIP parts of 2, 10, 25 or 50. The existing card artwork and barcode are loaded from the original SAUNz loyalty app—internet is needed to prepare a ZIP.</p>
   </section>`;
 }
 
 function renderBatchPrintModal() {
   const label = batchPrint.label;
-  const cards = state.cards.filter(c => c.notes === `batch:${label}`);
+  const cards = unissuedCardsForBatch(state.cards, label);
   if (!cards.length) {
-    return modalFrame('Batch not found', '', `<div class="banner">No cards were found for batch “${esc(label)}”.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
+    return modalFrame('Nothing to print', '', `<div class="banner">Batch “${esc(label)}” has no Unissued cards left. Active, Completed and Lost cards are not included in print-ready ZIP files.</div><div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal">Close</button></div>`);
   }
   const size = [2, 10, 25, 50].includes(Number(batchPrint.partSize)) ? Number(batchPrint.partSize) : 25;
   const parts = Math.ceil(cards.length / size);
@@ -1196,7 +1196,7 @@ function renderBatchPrintModal() {
     const from = i * size + 1, to = Math.min(cards.length, (i + 1) * size);
     return `<button type="button" class="btn outline" data-action="download-batch-part" data-index="${i}" ${batchPrint.busy ? 'disabled' : ''}>Part ${i + 1}: cards ${from} to ${to} (ZIP)</button>`;
   }).join('');
-  return modalFrame(`Print-ready ZIP — ${label}`, `${cards.length} cards · front PNG + list.csv per ZIP`,
+  return modalFrame(`Print-ready ZIP — ${label}`, `${cards.length} Unissued card${cards.length === 1 ? '' : 's'} · front PNG + list.csv per ZIP`,
     `<div class="form-row-2" style="align-items:end">
       <label class="field"><span>Cards in each ZIP file</span>
         <select data-change="batch-part-size" ${batchPrint.busy ? 'disabled' : ''}>
@@ -1205,7 +1205,7 @@ function renderBatchPrintModal() {
       </label>
       <div class="small-note">A batch is split into these parts. Each part is a separate ZIP download.</div>
     </div>
-    <div class="banner" style="margin:12px 0"><strong>Send the ZIP only to the print shop.</strong> Card numbers work like keys. Delete downloaded ZIPs from your computer after printing. Do not print test batches.</div>
+    <div class="banner" style="margin:12px 0"><strong>Only Unissued cards are included.</strong> Cards already registered or completed/lost are never put in the print-ready ZIP. Send the ZIP only to the print shop. Card numbers work like keys. Delete downloaded ZIPs after printing.</div>
     <div class="batch-parts">${buttons}</div>
     <p id="batchPrintMsg" class="small-note" style="margin-top:8px;${batchPrint.error ? 'color:#8A1118;font-weight:700' : ''}" role="status">${esc(batchPrint.message || '')}</p>
     <div class="modal-actions"><button type="button" class="btn outline" data-action="close-modal" ${batchPrint.busy ? 'disabled' : ''}>Close</button></div>`);
@@ -1317,8 +1317,12 @@ function setBatchPrintStatus(text, isError = false) {
 
 async function buildBatchPartZip(label, index) {
   if (batchPrint.busy) return;
-  const cards = state.cards.filter(c => c.notes === `batch:${label}`);
-  if (!cards.length) return;
+  const cards = unissuedCardsForBatch(state.cards, label);
+  if (!cards.length) {
+    setBatchPrintStatus('No Unissued cards are left in this batch. Nothing to print.', true);
+    render();
+    return;
+  }
   if (typeof JSZip === 'undefined' || typeof JsBarcode === 'undefined') {
     setBatchPrintStatus('The ZIP/barcode library did not load. Check internet and reopen this dialog.', true);
     render();
@@ -1986,20 +1990,18 @@ async function onFormSubmit(event) {
           const res = await cloud.rpc('pos_generate_card_batch', { p_label: label, p_count: count });
           if (!res?.ok) throw new Error(res?.error || 'Could not generate the card batch.');
           applyCloudBootstrap(res);
-          batchPrint = { label: res.batch?.label || label, partSize: 25, busy: false, message: '', error: false };
-          modal = { type: 'batch-print' };
           render();
-          showToast(`${count} new cards created in batch ${label}.`);
+          showToast(`Batch ${label} created with ${count} Unissued cards. Find it below by batch name and press ZIP / parts.`);
+          setTimeout(() => document.getElementById('batchListSection')?.scrollIntoView({ block: 'start' }), 50);
         } catch (err) { await handleCloudFailure(err); }
         return;
       }
       const result = generateCardBatch(state, { label, count, by: ROLE_LABELS[role] });
       if (!result.ok) { showToast(result.error || 'Could not generate the card batch.', 'error'); return; }
       save();
-      batchPrint = { label: result.label, partSize: 25, busy: false, message: '', error: false };
-      modal = { type: 'batch-print' };
       render();
-      showToast(`${result.count} new cards created in batch ${result.label}.`);
+      showToast(`Batch ${result.label} created with ${result.count} Unissued cards. Find it below by batch name and press ZIP / parts.`);
+      setTimeout(() => document.getElementById('batchListSection')?.scrollIntoView({ block: 'start' }), 50);
       return;
     }
     if (kind === 'replace-card') {
